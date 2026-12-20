@@ -1,0 +1,99 @@
+name: CD - Prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to deploy (e.g. 1.0.0-release-81269a6)'
+        required: true
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}
+
+jobs:
+  deploy-prod:
+    name: Deploy to Prod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lowercase image name (registry names must be lowercase)
+        run: echo "IMAGE_NAME=${IMAGE_NAME,,}" >> "$GITHUB_ENV"
+
+      - name: Show inputs
+        env:
+          INPUTS_JSON: ${{ toJSON(github.event.inputs) }}
+        run: |
+          {
+            echo "### Run details"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| repository | ${{ github.event.repository.name }} |"
+            echo "| branch | ${{ github.ref_name }} |"
+            echo "$INPUTS_JSON" | jq -r '(. // {}) | to_entries[] | select(.key != "branch") | "| \(.key) | \(.value) |"'
+          } >> $GITHUB_STEP_SUMMARY
+
+      - name: Resolve release tag and commit SHA
+        id: resolve
+        env:
+          TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          # release tag format: <version>-release-<short-sha>
+          if ! [[ "$TAG" =~ ^[0-9A-Za-z.]+-release-[0-9a-f]{7}$ ]]; then
+            echo "::error::Release tag '$TAG' does not match <version>-release-<7-char-sha>"; exit 1
+          fi
+          SHORT_SHA="${TAG##*-}"
+          VERSION="${TAG%-release-*}"
+          echo "release_tag=$TAG" >> $GITHUB_OUTPUT
+          echo "short_sha=$SHORT_SHA" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Deploying release: $TAG (version $VERSION, commit $SHORT_SHA)"
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: demo-prod
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Create prod namespace
+        run: kubectl create namespace prod --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy chart to prod
+        run: |
+          helm upgrade --install ${{ github.event.repository.name }} ./helm/${{ github.event.repository.name }} \
+            -f ./helm/${{ github.event.repository.name }}/values-prod.yaml \
+            --namespace prod \
+            --set image.repository=${{ env.IMAGE_NAME }} \
+            --set fullnameOverride=${{ github.event.repository.name }} \
+            --set image.tag=${{ steps.resolve.outputs.short_sha }} \
+            --wait --timeout 180s
+
+      - name: Diagnose failures (only runs if the deploy above failed)
+        if: failure()
+        run: |
+          echo "=== Pod status ==="
+          kubectl get pods -n prod -o wide
+          echo
+          echo "=== Pod details (look for ImagePullBackOff / ErrImagePull) ==="
+          kubectl describe pods -n prod
+          echo
+          echo "=== Recent events ==="
+          kubectl get events -n prod --sort-by='.lastTimestamp'
+
+      - name: Show what got deployed
+        run: |
+          echo "=== Deployed release: ${{ steps.resolve.outputs.release_tag }} ==="
+          echo "=== Pods in prod ==="
+          kubectl get pods -n prod -o wide
+          echo
+          echo "=== Deployment, Service, HPA ==="
+          kubectl get deployment,svc,hpa -n prod
+          echo
+          echo "=== Replica count (HPA-managed, 3-8 per values-prod.yaml) ==="
+          kubectl get deployment ${{ github.event.repository.name }} -n prod -o jsonpath='{.spec.replicas}'
+          echo
+          echo "Note: the kind cluster has no metrics-server, so the HPA enforces min/max replicas but cannot scale on CPU here."
+

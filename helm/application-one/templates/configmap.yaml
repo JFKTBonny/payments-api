@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "application-one.fullname" . }}-config
+  labels:
+    {{- include "application-one.labels" . | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.environment }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+  NOTIFICATION_ENABLED: {{ .Values.features.notification | quote }}
+  FRAUD_CHECK_ENABLED: {{ .Values.features.fraudCheck | quote }}
+  DATABASE_CHANGE: {{ .Values.features.databaseChange | quote }}

@@ -1,0 +1,9 @@
+Application One has been deployed.
+
+Environment: {{ .Values.environment.SPRING_PROFILES_ACTIVE }}
+Version: {{ .Values.image.tag }}
+{{- if .Values.autoscaling.enabled }}
+Replicas: autoscaled ({{ .Values.autoscaling.minReplicas }}-{{ .Values.autoscaling.maxReplicas }})
+{{- else }}
+Replicas: {{ .Values.replicaCount }}
+{{- end }}
